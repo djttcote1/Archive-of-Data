@@ -136,7 +136,7 @@ class BotHandler:
             return
 
         self._api.forward_message(
-            chat_id=self._settings.logs_group_id,
+            chat_id=self._settings.msgs_group_id,
             from_chat_id=event.chat_id,
             message_id=event.message_id,
         )
@@ -148,7 +148,7 @@ class BotHandler:
                 "Transcript processing failed for chat_id=%s", event.chat_id
             )
             self._api.send_message(
-                chat_id=self._settings.logs_group_id,
+                chat_id=self._settings.msgs_group_id,
                 text=f"{messages.ADMIN_TRANSCRIPT_ERROR_MSG}\n({type(exc).__name__})",
             )
             self._api.send_message(
