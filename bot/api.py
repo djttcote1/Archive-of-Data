@@ -34,7 +34,7 @@ class TelegramAPI:
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else "unknown"
             raise TelegramAPIError(
-                f"Telegram HTTP error in '{method}' (status={status}), desc: {exc}"
+                f"Telegram HTTP error in '{method}' (status={status})"
             ) from None
         except (requests.RequestException, ValueError) as exc:
             raise TelegramAPIError(
@@ -96,7 +96,7 @@ class TelegramAPI:
         payload: dict[str, JsonValue] = {
             "chat_id": chat_id,
             "from_chat_id": from_chat_id,
-            "message_ids": message_ids,
+            "message_ids": sorted(message_ids),
         }
         self._post("copyMessages", payload)
 
