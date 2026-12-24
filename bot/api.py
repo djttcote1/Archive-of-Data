@@ -34,7 +34,7 @@ class TelegramAPI:
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else "unknown"
             raise TelegramAPIError(
-                f"Telegram HTTP error in '{method}' (status={status})"
+                f"Telegram HTTP error in '{method}' (status={status}), desc: {exc}"
             ) from None
         except (requests.RequestException, ValueError) as exc:
             raise TelegramAPIError(
