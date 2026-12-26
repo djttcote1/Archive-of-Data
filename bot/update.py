@@ -1,6 +1,12 @@
 from typing import cast
 
-from bot.models import CallbackEvent, DocumentInfo, ParsedUpdate, PrivateMessage
+from bot.models import (
+    CallbackEvent,
+    DocumentInfo,
+    GroupReplyMessage,
+    ParsedUpdate,
+    PrivateMessage,
+)
 
 
 def _as_str_dict(value: object) -> dict[str, object] | None:
@@ -89,6 +95,64 @@ def _parse_private_message(
     )
 
 
+def _extract_forwarded_user_id(reply_to: dict[str, object]) -> str:
+    origin = _as_str_dict(reply_to.get("forward_origin"))
+    if origin is not None and origin.get("type") == "user":
+        sender = _as_str_dict(origin.get("sender_user"))
+        sender_id = _as_int(sender.get("id")) if sender is not None else None
+        if sender_id is not None:
+            return str(sender_id)
+
+    legacy_forward = _as_str_dict(reply_to.get("forward_from"))
+    legacy_id = (
+        _as_int(legacy_forward.get("id")) if legacy_forward is not None else None
+    )
+    return str(legacy_id) if legacy_id is not None else ""
+
+
+def _parse_group_reply_message(message: dict[str, object]) -> GroupReplyMessage | None:
+    chat = _as_str_dict(message.get("chat"))
+    if chat is None or chat.get("type") not in ("group", "supergroup"):
+        return None
+
+    reply_to = _as_str_dict(message.get("reply_to_message"))
+    if reply_to is None:
+        return None
+
+    chat_id = _as_int(chat.get("id"))
+    message_id = _as_int(message.get("message_id"))
+    reply_to_message_id = _as_int(reply_to.get("message_id"))
+    if chat_id is None or message_id is None or reply_to_message_id is None:
+        return None
+
+    sender = _as_str_dict(message.get("from"))
+    is_bot = bool(sender.get("is_bot")) if sender is not None else False
+
+    return GroupReplyMessage(
+        chat_id=str(chat_id),
+        message_id=message_id,
+        reply_to_message_id=reply_to_message_id,
+        forwarded_user_id=_extract_forwarded_user_id(reply_to),
+        is_bot=is_bot,
+    )
+
+
+def _parse_message(
+    message: dict[str, object],
+    emojis: tuple[str, ...],
+) -> PrivateMessage | GroupReplyMessage | None:
+    chat = _as_str_dict(message.get("chat"))
+    if chat is None:
+        return None
+
+    chat_type = chat.get("type")
+    if chat_type == "private":
+        return _parse_private_message(message, emojis)
+    if chat_type in ("group", "supergroup"):
+        return _parse_group_reply_message(message)
+    return None
+
+
 def _parse_callback(callback: dict[str, object]) -> CallbackEvent | None:
     callback_query_id = _as_str(callback.get("id"))
     message = _as_str_dict(callback.get("message"))
@@ -123,7 +187,7 @@ def parse_update(
     """Parse a raw Telegram update into a strongly typed event, or None if unsupported."""
     message = _as_str_dict(raw_update.get("message"))
     if message is not None:
-        return _parse_private_message(message, emojis)
+        return _parse_message(message, emojis)
 
     callback = _as_str_dict(raw_update.get("callback_query"))
     if callback is not None:

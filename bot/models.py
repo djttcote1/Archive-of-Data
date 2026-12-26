@@ -39,6 +39,15 @@ class PrivateMessage:
 
 
 @dataclass(frozen=True)
+class GroupReplyMessage:
+    chat_id: str
+    message_id: int
+    reply_to_message_id: int
+    forwarded_user_id: str = ""
+    is_bot: bool = False
+
+
+@dataclass(frozen=True)
 class CallbackEvent:
     callback_query_id: str
     chat_id: str
@@ -71,4 +80,4 @@ type MapNode = str | dict[str, MapNode]
 
 ReplyMarkup = ReplyKeyboardMarkup | InlineKeyboardMarkup
 
-ParsedUpdate = PrivateMessage | CallbackEvent
+ParsedUpdate = PrivateMessage | GroupReplyMessage | CallbackEvent

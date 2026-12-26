@@ -7,7 +7,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
-from bot.models import ReplyMarkup, InlineKeyboardMarkup
+from bot.models import InlineKeyboardMarkup, ReplyMarkup
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +45,20 @@ class TelegramAPI:
             raw_body: object = response.json()
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else "unknown"
-            content = exc.response.content if exc.response is not None else "unknown"
+            detail = "unknown"
+            if exc.response is not None:
+                try:
+                    err_body = exc.response.json()
+                    if isinstance(err_body, dict) and isinstance(
+                        err_body.get("description"), str
+                    ):
+                        detail = err_body["description"]
+                    else:
+                        detail = exc.response.text
+                except ValueError:
+                    detail = exc.response.text
             raise TelegramAPIError(
-                f"Telegram HTTP error in '{method}' (status={status}) desc: {content}"
+                f"Telegram HTTP error in '{method}' (status={status}) desc: {detail}"
             ) from None
         except (requests.RequestException, ValueError) as exc:
             raise TelegramAPIError(
@@ -104,30 +115,38 @@ class TelegramAPI:
             payload["parse_mode"] = "HTML"
         self._post("sendMessage", payload)
 
+    @staticmethod
+    def _extract_message_id(body: dict[str, object], method: str) -> int:
+        result = body.get("result")
+        if not isinstance(result, dict):
+            raise TelegramAPIError(f"Invalid '{method}' response: missing 'result'")
+
+        result_dict = cast(dict[object, object], result)
+        new_id = result_dict.get("message_id")
+        if isinstance(new_id, bool) or not isinstance(new_id, int):
+            raise TelegramAPIError(f"Invalid '{method}' response: missing 'message_id'")
+
+        return new_id
+
     def copy_message(
         self,
         chat_id: str,
         from_chat_id: str,
         message_id: int,
+        reply_to_message_id: int | None = None,
     ) -> int:
         payload: dict[str, JsonValue] = {
             "chat_id": chat_id,
             "from_chat_id": from_chat_id,
             "message_id": message_id,
         }
+        if reply_to_message_id is not None:
+            payload["reply_parameters"] = {
+                "message_id": reply_to_message_id,
+                "allow_sending_without_reply": True,
+            }
         body = self._post("copyMessage", payload)
-        result = body.get("result")
-        if not isinstance(result, dict):
-            raise TelegramAPIError("Invalid 'copyMessage' response: missing 'result'")
-
-        result_dict = cast(dict[object, object], result)
-        new_id = result_dict.get("message_id")
-        if isinstance(new_id, bool) or not isinstance(new_id, int):
-            raise TelegramAPIError(
-                "Invalid 'copyMessage' response: missing 'message_id'"
-            )
-
-        return new_id
+        return self._extract_message_id(body, "copyMessage")
 
     def copy_messages(
         self,
@@ -147,13 +166,14 @@ class TelegramAPI:
         chat_id: str,
         from_chat_id: str,
         message_id: int,
-    ) -> None:
+    ) -> int:
         payload: dict[str, JsonValue] = {
             "chat_id": chat_id,
             "from_chat_id": from_chat_id,
             "message_id": message_id,
         }
-        self._post("forwardMessage", payload)
+        body = self._post("forwardMessage", payload)
+        return self._extract_message_id(body, "forwardMessage")
 
     def answer_callback_query(self, callback_query_id: str) -> None:
         payload: dict[str, JsonValue] = {"callback_query_id": callback_query_id}

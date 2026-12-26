@@ -25,10 +25,6 @@ class Settings:
     data_dir: Path = BASE_DIR / "Data"
 
     @property
-    def data_file(self) -> Path:
-        return self.data_dir / "Data.json"
-
-    @property
     def map_file(self) -> Path:
         return self.data_dir / "Map.json"
 

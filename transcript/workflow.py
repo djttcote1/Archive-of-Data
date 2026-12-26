@@ -13,5 +13,8 @@ def process_transcript(pdf_stream: io.BytesIO) -> tuple[str, bool]:
         return messages.INVALID_TRANSCRIPT_MSG, False
 
     cleaned = clean_tables(tables)
+    if cleaned.empty:
+        return messages.INVALID_TRANSCRIPT_MSG, False
+
     result = calculate_gpa(cleaned)
     return format_results(result), True

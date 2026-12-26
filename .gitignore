@@ -10,3 +10,4 @@ Data/*.txt
 Data/*.db
 Data/*.db-wal
 Data/*.db-shm
+logs/

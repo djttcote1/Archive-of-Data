@@ -5,13 +5,21 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import cast
 
-from bot.models import MapNode, UserRecord, SubmissionRecord
+from bot.models import MapNode, SubmissionRecord, UserRecord
+
+
+@contextmanager
+def _transaction(db_path: Path) -> Generator[sqlite3.Connection]:
+    with closing(sqlite3.connect(db_path, timeout=10.0)) as conn:
+        conn.execute("PRAGMA busy_timeout = 5000")
+        with conn:
+            yield conn
 
 
 def _decode_str_tuple(raw: str) -> tuple[str, ...]:
     parsed: object = json.loads(raw)
     if not isinstance(parsed, list):
-        raise ValueError("Expected JSON array of strings")
+        raise TypeError("Expected JSON array of strings")
     items = cast(list[object], parsed)
     if not all(isinstance(item, str) for item in items):
         raise ValueError("Expected JSON array of strings")
@@ -62,6 +70,14 @@ def init_db(db_path: Path) -> None:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS forwarded_messages (
+                    group_message_id INTEGER PRIMARY KEY,
+                    user_chat_id TEXT NOT NULL,
+                    user_message_id INTEGER NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """)
 
 
 class UserStore:
@@ -70,10 +86,8 @@ class UserStore:
 
     @contextmanager
     def _transaction(self) -> Generator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self._db_path, timeout=10.0)) as conn:
-            conn.execute("PRAGMA busy_timeout = 5000")
-            with conn:
-                yield conn
+        with _transaction(self._db_path) as conn:
+            yield conn
 
     @staticmethod
     def _row_to_user(row: tuple[object, ...]) -> UserRecord:
@@ -85,7 +99,7 @@ class UserStore:
             and isinstance(raw_path, str)
             and isinstance(state, str)
         ):
-            raise ValueError("Corrupted user row in SQLite database")
+            raise TypeError("Corrupted user row in SQLite database")
 
         return UserRecord(
             chat_id=chat_id,
@@ -196,7 +210,7 @@ def _validate_map_node(node: object) -> MapNode:
     if isinstance(node, str):
         return node
     if not isinstance(node, dict):
-        raise ValueError("Invalid Map.json structure")
+        raise TypeError("Invalid Map.json structure")
 
     node = cast(dict[object, object], node)
 
@@ -212,7 +226,7 @@ def _load_map(map_path: Path) -> dict[str, MapNode]:
     raw: object = json.loads(map_path.read_text(encoding="utf-8"))
     validated = _validate_map_node(raw)
     if not isinstance(validated, dict):
-        raise ValueError("Map.json root must be a JSON object")
+        raise TypeError("Map.json root must be a JSON object")
     return validated
 
 
@@ -224,10 +238,8 @@ class CurriculumStore:
 
     @contextmanager
     def _transaction(self) -> Generator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self._db_path, timeout=10.0)) as conn:
-            conn.execute("PRAGMA busy_timeout = 5000")
-            with conn:
-                yield conn
+        with _transaction(self._db_path) as conn:
+            yield conn
 
     @staticmethod
     def _collect_all_buttons(root: dict[str, MapNode]) -> frozenset[str]:
@@ -286,10 +298,8 @@ class SubmissionStore:
 
     @contextmanager
     def _transaction(self) -> Generator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self._db_path, timeout=10.0)) as conn:
-            conn.execute("PRAGMA busy_timeout = 5000")
-            with conn:
-                yield conn
+        with _transaction(self._db_path) as conn:
+            yield conn
 
     def create_submission(
         self,
@@ -318,8 +328,17 @@ class SubmissionStore:
             )
             return cursor.lastrowid or 0
 
-    def get_submission(self, submission_id: int) -> SubmissionRecord | None:
+    def claim_pending_submission(
+        self, submission_id: int, new_status: str
+    ) -> SubmissionRecord | None:
+        """Atomically transition a pending submission to new_status and return it."""
         with self._transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE submissions SET status = ? WHERE id = ? AND status = 'pending'",
+                (new_status, submission_id),
+            )
+            if cursor.rowcount != 1:
+                return None
             row = conn.execute(
                 """
                 SELECT id, contributor_id, course_code, subject_name, user_message_id, admin_message_id, status
@@ -347,11 +366,46 @@ class SubmissionStore:
             )
 
 
+class ForwardedMessageStore:
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    def save(
+        self, group_message_id: int, user_chat_id: str, user_message_id: int
+    ) -> None:
+        with _transaction(self._db_path) as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO forwarded_messages (
+                    group_message_id, user_chat_id, user_message_id
+                )
+                VALUES (?, ?, ?)
+                """,
+                (group_message_id, user_chat_id, user_message_id),
+            )
+
+    def get(self, group_message_id: int) -> tuple[str, int] | None:
+        with _transaction(self._db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT user_chat_id, user_message_id
+                FROM forwarded_messages
+                WHERE group_message_id = ?
+                """,
+                (group_message_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return str(row[0]), int(row[1])
+
+
 def save_raw_update(
     db_path: Path, update_id: int, raw_payload: dict[str, object]
-) -> None:
-    with closing(sqlite3.connect(db_path, timeout=5.0)) as conn:
-        conn.execute(
+) -> bool:
+    """Persist a raw Telegram update atomically. Returns True if newly inserted."""
+    with _transaction(db_path) as conn:
+        cursor = conn.execute(
             "INSERT OR IGNORE INTO raw_updates (update_id, raw_payload) VALUES (?, ?)",
             (update_id, json.dumps(raw_payload, ensure_ascii=False)),
         )
+        return cursor.rowcount == 1

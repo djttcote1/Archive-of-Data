@@ -32,7 +32,7 @@ A Flask-based Telegram webhook bot for Faculty of Science (Sohag University) stu
 │   └── workflow.py      # End-to-end transcript pipeline
 └── Data/
     ├── Map.json         # Curriculum menu hierarchy
-    └── Data.json        # Course code -> Telegram message IDs
+    └── bot.db           # SQLite database (users, course_materials, submissions, raw_updates)
 ```
 
 ## Setup

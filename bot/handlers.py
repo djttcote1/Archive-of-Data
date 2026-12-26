@@ -1,12 +1,24 @@
+import html
 import io
 import logging
 from collections.abc import Callable
 
 import messages
-from bot.api import TelegramAPI
+from bot.api import TelegramAPI, TelegramAPIError
 from bot.keyboards import KeyboardBuilder
-from bot.models import CallbackEvent, ParsedUpdate, PrivateMessage, UserRecord
-from bot.storage import CurriculumStore, UserStore, SubmissionStore
+from bot.models import (
+    CallbackEvent,
+    GroupReplyMessage,
+    ParsedUpdate,
+    PrivateMessage,
+    UserRecord,
+)
+from bot.storage import (
+    CurriculumStore,
+    ForwardedMessageStore,
+    SubmissionStore,
+    UserStore,
+)
 from settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -27,6 +39,15 @@ def _is_pdf(file_name: str, mime_type: str) -> bool:
     return mime_type == PDF_MIME_TYPE or file_name.lower().endswith(".pdf")
 
 
+def _parse_submission_id(data: str, prefix: str) -> int | None:
+    raw_id = data.removeprefix(prefix)
+    try:
+        sub_id = int(raw_id)
+    except ValueError:
+        return None
+    return sub_id if sub_id > 0 else None
+
+
 class BotHandler:
     def __init__(
         self,
@@ -37,18 +58,22 @@ class BotHandler:
         submissions: SubmissionStore,
         keyboards: KeyboardBuilder,
         process_transcript: TranscriptProcessor,
+        forwarded_messages: ForwardedMessageStore | None = None,
     ) -> None:
         self._settings = settings
         self._api = api
         self._users = users
         self._curriculum = curriculum
         self._submissions = submissions
+        self._forwarded_messages = forwarded_messages
         self._keyboards = keyboards
         self._process_transcript = process_transcript
 
     def handle_update(self, event: ParsedUpdate) -> None:
         if isinstance(event, PrivateMessage):
             self._handle_private_message(event)
+        elif isinstance(event, GroupReplyMessage):
+            self._handle_group_reply(event)
         else:
             self._handle_callback(event)
 
@@ -84,15 +109,18 @@ class BotHandler:
             self._handle_volunteer_upload(event, user)
             return
 
-        if user.state == STATE_CHOOSE_SUBJECT:
-            if self._handle_subject_selection(user, event.text):
-                return
+        if user.state == STATE_CHOOSE_SUBJECT and self._handle_subject_selection(
+            user, event.text
+        ):
+            return
 
         if user.state == STATE_SEND_HISTORY:
             self._handle_transcript_submission(event, user.path)
             return
 
         if not event.text:
+            if user.state == STATE_CHOOSE_SUBJECT:
+                self._users.update_state(user.chat_id, "")
             self._ask_confirm_forward(event.chat_id, event.message_id)
             return
 
@@ -109,8 +137,12 @@ class BotHandler:
             return
 
         if self._handle_navigation(user, event.text):
+            if user.state == STATE_CHOOSE_SUBJECT:
+                self._users.update_state(user.chat_id, "")
             return
 
+        if user.state == STATE_CHOOSE_SUBJECT:
+            self._users.update_state(user.chat_id, "")
         self._ask_confirm_forward(event.chat_id, event.message_id)
 
     def _handle_navigation(self, user: UserRecord, text: str) -> bool:
@@ -164,11 +196,13 @@ class BotHandler:
             )
             return
 
-        self._api.forward_message(
+        group_msg_id = self._api.forward_message(
             chat_id=self._settings.msgs_group_id,
             from_chat_id=event.chat_id,
             message_id=event.message_id,
         )
+        if self._forwarded_messages is not None:
+            self._forwarded_messages.save(group_msg_id, event.chat_id, event.message_id)
 
         try:
             reply_text, is_html = self._process_transcript(pdf_stream)
@@ -198,11 +232,15 @@ class BotHandler:
     def _handle_callback(self, event: CallbackEvent) -> None:
         if event.data == CONFIRM_CALLBACK_DATA:
             target_msg_id = event.reply_to_message_id or event.message_id
-            self._api.forward_message(
+            group_msg_id = self._api.forward_message(
                 chat_id=self._settings.msgs_group_id,
                 from_chat_id=event.chat_id,
                 message_id=target_msg_id,
             )
+            if self._forwarded_messages is not None:
+                self._forwarded_messages.save(
+                    group_msg_id, event.chat_id, target_msg_id
+                )
             self._api.edit_message_reply_markup(
                 chat_id=event.chat_id,
                 message_id=event.message_id,
@@ -297,9 +335,9 @@ class BotHandler:
         self._api.send_message(
             chat_id=user.chat_id,
             text=messages.UPLOADING_FILES_INSTRUCTIONS.format(
-                subject_name=subject_name,
-                course_code=course_code,
-                stop_command=messages.STOP_COMMAND,
+                subject_name=html.escape(subject_name),
+                course_code=html.escape(course_code),
+                stop_command=html.escape(messages.STOP_COMMAND),
             ),
             reply_markup=stop_keyboard,
             html=True,
@@ -318,6 +356,10 @@ class BotHandler:
             from_chat_id=event.chat_id,
             message_id=event.message_id,
         )
+        if self._forwarded_messages is not None:
+            self._forwarded_messages.save(
+                copied_msg_id, event.chat_id, event.message_id
+            )
 
         sub_id = self._submissions.create_submission(
             contributor_id=event.chat_id,
@@ -336,11 +378,11 @@ class BotHandler:
         self._api.send_message(
             chat_id=self._settings.msgs_group_id,
             text=messages.ADMIN_SUBMISSION_CAPTION.format(
-                subject_name=subject_name,
-                course_code=course_code,
-                sender_name=event.full_name or "بدون اسم",
-                username=event.username or "لا يوجد",
-                chat_id=event.chat_id,
+                subject_name=html.escape(subject_name),
+                course_code=html.escape(course_code),
+                sender_name=html.escape(event.full_name or "بدون اسم"),
+                username=html.escape(event.username or "لا يوجد"),
+                chat_id=html.escape(event.chat_id),
                 submission_id=sub_id,
             ),
             reply_markup=review_markup,
@@ -348,19 +390,83 @@ class BotHandler:
             html=True,
         )
 
-    def _handle_submission_approval(self, event: CallbackEvent) -> None:
-        sub_id = int(event.data.removeprefix(CALLBACK_APPROVE_PREFIX))
-        sub = self._submissions.get_submission(sub_id)
+    def _handle_group_reply(self, event: GroupReplyMessage) -> None:
+        if event.is_bot or event.chat_id != self._settings.msgs_group_id:
+            return
 
-        if sub is None or sub.status != "pending":
+        target: tuple[str, int | None] | None = None
+        if self._forwarded_messages is not None:
+            saved = self._forwarded_messages.get(event.reply_to_message_id)
+            if saved is not None:
+                target = saved
+
+        if target is None and event.forwarded_user_id:
+            target = (event.forwarded_user_id, None)
+
+        if target is None:
+            return
+
+        target_chat_id, target_msg_id = target
+        try:
+            self._api.copy_message(
+                chat_id=target_chat_id,
+                from_chat_id=event.chat_id,
+                message_id=event.message_id,
+                reply_to_message_id=target_msg_id,
+            )
+        except TelegramAPIError as exc:
+            logger.warning(
+                "Failed to deliver admin reply from msg_id=%s to chat_id=%s: %s",
+                event.message_id,
+                target_chat_id,
+                exc,
+            )
+            self._api.send_message(
+                chat_id=event.chat_id,
+                text=messages.ADMIN_REPLY_FAILED,
+                reply_to_message_id=event.message_id,
+            )
+            return
+
+        self._api.send_message(
+            chat_id=event.chat_id,
+            text=messages.ADMIN_REPLY_SENT,
+            reply_to_message_id=event.message_id,
+        )
+
+    def _is_authorized_review_callback(self, event: CallbackEvent) -> bool:
+        if event.chat_id != self._settings.msgs_group_id:
+            logger.warning(
+                "Rejected unauthorized review callback from chat_id=%s", event.chat_id
+            )
+            return False
+        return True
+
+    def _handle_submission_approval(self, event: CallbackEvent) -> None:
+        if not self._is_authorized_review_callback(event):
             self._api.answer_callback_query(event.callback_query_id)
             return
 
-        new_channel_msg_id = self._api.copy_message(
-            chat_id=self._settings.source_channel_id,
-            from_chat_id=self._settings.msgs_group_id,
-            message_id=sub.admin_message_id,
-        )
+        sub_id = _parse_submission_id(event.data, CALLBACK_APPROVE_PREFIX)
+        if sub_id is None:
+            logger.warning("Malformed approval callback_data=%r", event.data)
+            self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        sub = self._submissions.claim_pending_submission(sub_id, "approving")
+        if sub is None:
+            self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        try:
+            new_channel_msg_id = self._api.copy_message(
+                chat_id=self._settings.source_channel_id,
+                from_chat_id=self._settings.msgs_group_id,
+                message_id=sub.admin_message_id,
+            )
+        except Exception:
+            self._submissions.update_status(sub_id, "pending")
+            raise
 
         self._curriculum.add_course_message(sub.course_code, new_channel_msg_id)
         self._submissions.update_status(sub_id, "approved")
@@ -373,20 +479,29 @@ class BotHandler:
 
         self._api.send_message(
             chat_id=sub.contributor_id,
-            text=f"تم قبول الملف ده لمادة {sub.subject_name} ✅",
+            text=messages.SUBMISSION_APPROVED_USER_NOTIFICATION.format(
+                course_code=html.escape(sub.subject_name or sub.course_code)
+            ),
             reply_to_message_id=sub.user_message_id,
+            html=True,
         )
         self._api.answer_callback_query(event.callback_query_id)
 
     def _handle_submission_rejection(self, event: CallbackEvent) -> None:
-        sub_id = int(event.data.removeprefix(CALLBACK_REJECT_PREFIX))
-        sub = self._submissions.get_submission(sub_id)
-
-        if sub is None or sub.status != "pending":
+        if not self._is_authorized_review_callback(event):
             self._api.answer_callback_query(event.callback_query_id)
             return
 
-        self._submissions.update_status(sub_id, "rejected")
+        sub_id = _parse_submission_id(event.data, CALLBACK_REJECT_PREFIX)
+        if sub_id is None:
+            logger.warning("Malformed rejection callback_data=%r", event.data)
+            self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        sub = self._submissions.claim_pending_submission(sub_id, "rejected")
+        if sub is None:
+            self._api.answer_callback_query(event.callback_query_id)
+            return
 
         self._api.edit_message_reply_markup(
             chat_id=event.chat_id,

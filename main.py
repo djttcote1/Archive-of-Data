@@ -13,14 +13,15 @@ from bot.handlers import BotHandler
 from bot.keyboards import KeyboardBuilder
 from bot.storage import (
     CurriculumStore,
+    ForwardedMessageStore,
     SubmissionStore,
     UserStore,
     init_db,
     save_raw_update,
 )
 from bot.update import parse_update
-from transcript.workflow import process_transcript
 from settings import Settings, load_settings
+from transcript.workflow import process_transcript
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4000
 MAX_WEBHOOK_PAYLOAD_BYTES = 1 * 1024 * 1024
@@ -43,9 +44,7 @@ logger = logging.getLogger(__name__)
 
 
 def _is_valid_webhook_secret(received_secret: str | None, expected_secret: str) -> bool:
-    if not expected_secret:
-        return True
-    if not received_secret:
+    if not expected_secret or not received_secret:
         return False
     return hmac.compare_digest(received_secret, expected_secret)
 
@@ -83,6 +82,7 @@ def create_app(settings: Settings | None = None) -> Flask:
     users = UserStore(cfg.db_file)
     curriculum = CurriculumStore(cfg.map_file, cfg.db_file)
     submissions = SubmissionStore(cfg.db_file)
+    forwarded_messages = ForwardedMessageStore(cfg.db_file)
     keyboards = KeyboardBuilder(
         curriculum=curriculum,
         nav_buttons=(messages.MAIN_MENU_BUTTON,),
@@ -97,6 +97,7 @@ def create_app(settings: Settings | None = None) -> Flask:
         submissions=submissions,
         keyboards=keyboards,
         process_transcript=process_transcript,
+        forwarded_messages=forwarded_messages,
     )
 
     def _process_update(raw_update: dict[str, object]) -> None:
@@ -121,7 +122,11 @@ def create_app(settings: Settings | None = None) -> Flask:
             return "bad request", 400
 
         update_id, raw_update = extracted
-        save_raw_update(cfg.db_file, update_id, raw_update)
+        is_new_update = save_raw_update(cfg.db_file, update_id, raw_update)
+        if not is_new_update:
+            logger.info("Skipping duplicate webhook update_id=%s", update_id)
+            return "ok", 200
+
         try:
             _process_update(raw_update)
         except Exception as exc:
