@@ -74,3 +74,19 @@ SUBMISSION_APPROVED_USER_NOTIFICATION = (
 
 ADMIN_REPLY_SENT = "تم إرسال الرد إلى المستخدم ✅"
 ADMIN_REPLY_FAILED = "تعذر إرسال الرد إلى المستخدم ❌"
+
+BROADCAST_PROMPT = (
+    "أرسل الآن الرسالة التي تريد إرسالها لجميع المستخدمين (نص، صورة، ملف، فيديو، إلخ).\n"
+    "للإلغاء أرسل /start."
+)
+BROADCAST_CONFIRM_PROMPT = "هل تريد إرسال هذه الرسالة إلى <b>{count}</b> مستخدم؟"
+BROADCAST_CONFIRM_BUTTON = "✅ إرسال للجميع"
+BROADCAST_CANCEL_BUTTON = "❌ إلغاء"
+BROADCAST_CANCELLED_MSG = "تم إلغاء الإرسال الجماعي."
+BROADCAST_NO_USERS_MSG = "لا يوجد مستخدمون لإرسال الرسالة إليهم."
+BROADCAST_DONE_MSG = (
+    "📢 تم الانتهاء من الإرسال الجماعي:\n"
+    "• الإجمالي: {total}\n"
+    "• تم الإرسال: {sent}\n"
+    "• فشل الإرسال: {failed}"
+)

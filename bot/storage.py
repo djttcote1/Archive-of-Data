@@ -205,6 +205,12 @@ class UserStore:
                 (chat_id,),
             )
 
+    def get_all_chat_ids(self) -> tuple[str, ...]:
+        """Return all registered user chat IDs ordered deterministically."""
+        with self._transaction() as conn:
+            rows = conn.execute("SELECT chat_id FROM users ORDER BY chat_id").fetchall()
+        return tuple(str(row[0]) for row in rows)
+
 
 def _validate_map_node(node: object) -> MapNode:
     if isinstance(node, str):

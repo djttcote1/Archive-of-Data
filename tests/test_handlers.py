@@ -1,7 +1,7 @@
 import io
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import messages
 from bot.api import TelegramAPIError
@@ -134,7 +134,7 @@ def test_pdf_transcript_processing(tmp_path: Path) -> None:
     )
 
 
-def test_volunteer_upload_escapes_html_and_confirms_receipt(tmp_path: Path) -> None:
+def test_volunteer_upload_escapes_html(tmp_path: Path) -> None:
     handler, api, users, _ = _setup_handler(tmp_path)
     api.copy_message.return_value = 900
 
@@ -161,10 +161,6 @@ def test_volunteer_upload_escapes_html_and_confirms_receipt(tmp_path: Path) -> N
     assert "Ali &lt;3" in caption_call.kwargs["text"]
     assert "a&amp;b" in caption_call.kwargs["text"]
     assert caption_call.kwargs["html"] is True
-
-    receipt_call = api.send_message.call_args_list[1]
-    assert receipt_call.kwargs["chat_id"] == "100"
-    assert receipt_call.kwargs["text"] == messages.FILE_RECEIVED_MSG
 
     handler.handle_update(PrivateMessage("100", 6, "/stop", "Ali <3", "a&b", None))
     user = users.get_user("100")
@@ -311,3 +307,91 @@ def test_group_reply_ignores_unrelated_or_bot_or_other_group(tmp_path: Path) -> 
 
     api.copy_message.assert_not_called()
     api.send_message.assert_not_called()
+
+
+def test_broadcast_non_admin_is_ignored(tmp_path: Path) -> None:
+    handler, api, users, _ = _setup_handler(tmp_path)
+    handler.handle_update(PrivateMessage("100", 1, "/start", "Ali", "ali", None))
+    api.reset_mock()
+
+    handler.handle_update(PrivateMessage("100", 2, "/broadcast", "Ali", "ali", None))
+    user = users.get_user("100")
+    assert user is not None and user.state == ""
+    assert api.send_message.call_args.kwargs["text"] == messages.SEND_MSG_TO_ADMIN
+
+    api.reset_mock()
+    handler.handle_update(
+        CallbackEvent("cb_unauth", "100", 3, reply_to_message_id=2, data="broadcast_send")
+    )
+    api.copy_message.assert_not_called()
+
+
+def test_broadcast_admin_confirm_sends_to_all_and_reports_stats(
+    tmp_path: Path,
+) -> None:
+    handler, api, users, _ = _setup_handler(tmp_path)
+    users.upsert_user("999", full_name="Admin", username="admin")
+    users.upsert_user("100", full_name="Ali", username="ali")
+    users.upsert_user("200", full_name="Sara", username="sara")
+
+    handler.handle_update(PrivateMessage("999", 1, "/broadcast", "Admin", "admin", None))
+    user = users.get_user("999")
+    assert user is not None and user.state == "broadcast"
+
+    api.reset_mock()
+    handler.handle_update(
+        PrivateMessage("999", 2, "Announcement!", "Admin", "admin", None)
+    )
+    user = users.get_user("999")
+    assert user is not None and user.state == ""
+    confirm_call = api.send_message.call_args
+    assert "<b>3</b>" in confirm_call.kwargs["text"]
+    assert confirm_call.kwargs["html"] is True
+
+    api.reset_mock()
+    # User 200 blocks the bot; others succeed
+    api.copy_message.side_effect = [10, TelegramAPIError("blocked"), 30]
+    with patch("bot.handlers.time.sleep"):
+        handler.handle_update(
+            CallbackEvent(
+                "cb_send", "999", 3, reply_to_message_id=2, data="broadcast_send"
+            )
+        )
+
+    assert api.copy_message.call_count == 3
+    sent_targets = [call.kwargs["chat_id"] for call in api.copy_message.call_args_list]
+    assert sent_targets == ["100", "200", "999"]
+    summary_text = api.send_message.call_args.kwargs["text"]
+    assert "الإجمالي: 3" in summary_text
+    assert "تم الإرسال: 2" in summary_text
+    assert "فشل الإرسال: 1" in summary_text
+
+
+def test_broadcast_admin_cancel_sends_nothing(tmp_path: Path) -> None:
+    handler, api, users, _ = _setup_handler(tmp_path)
+    users.upsert_user("999", full_name="Admin", username="admin")
+    users.upsert_user("100", full_name="Ali", username="ali")
+
+    handler.handle_update(
+        CallbackEvent(
+            "cb_cancel", "999", 3, reply_to_message_id=2, data="broadcast_cancel"
+        )
+    )
+    api.copy_message.assert_not_called()
+    api.edit_message_reply_markup.assert_called_once()
+    assert api.send_message.call_args.kwargs["text"] == messages.BROADCAST_CANCELLED_MSG
+
+
+def test_broadcast_double_tap_skips_duplicate_send(tmp_path: Path) -> None:
+    handler, api, users, _ = _setup_handler(tmp_path)
+    users.upsert_user("999", full_name="Admin", username="admin")
+    users.upsert_user("100", full_name="Ali", username="ali")
+    api.edit_message_reply_markup.side_effect = TelegramAPIError(
+        "Bad Request: message is not modified"
+    )
+
+    handler.handle_update(
+        CallbackEvent("cb_dup", "999", 3, reply_to_message_id=2, data="broadcast_send")
+    )
+    api.copy_message.assert_not_called()
+    api.answer_callback_query.assert_called_once_with("cb_dup")

@@ -1,6 +1,7 @@
 import html
 import io
 import logging
+import time
 from collections.abc import Callable
 
 import messages
@@ -31,8 +32,12 @@ STATE_SEND_HISTORY = "send_history"
 PDF_MIME_TYPE = "application/pdf"
 STATE_CHOOSE_SUBJECT = "choose_subject"
 STATE_UPLOAD_PREFIX = "upload:"
+STATE_BROADCAST = "broadcast"
 CALLBACK_APPROVE_PREFIX = "sub_ok:"
 CALLBACK_REJECT_PREFIX = "sub_no:"
+CALLBACK_BROADCAST_SEND = "broadcast_send"
+CALLBACK_BROADCAST_CANCEL = "broadcast_cancel"
+BROADCAST_DELAY_SECONDS = 0.04
 
 
 def _is_pdf(file_name: str, mime_type: str) -> bool:
@@ -114,6 +119,10 @@ class BotHandler:
         ):
             return
 
+        if user.state == STATE_BROADCAST:
+            self._handle_broadcast_draft(event, user)
+            return
+
         if user.state == STATE_SEND_HISTORY:
             self._handle_transcript_submission(event, user.path)
             return
@@ -134,6 +143,14 @@ class BotHandler:
 
         if event.text == "/add_subject":
             self._start_add_subject_flow(user)
+            return
+
+        if event.text == "/broadcast" and user.chat_id == self._settings.admin_id:
+            self._users.update_state(user.chat_id, STATE_BROADCAST)
+            self._api.send_message(
+                chat_id=user.chat_id,
+                text=messages.BROADCAST_PROMPT,
+            )
             return
 
         if self._handle_navigation(user, event.text):
@@ -252,6 +269,14 @@ class BotHandler:
                 reply_to_message_id=target_msg_id,
             )
             self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        if event.data == CALLBACK_BROADCAST_SEND:
+            self._handle_broadcast_send(event)
+            return
+
+        if event.data == CALLBACK_BROADCAST_CANCEL:
+            self._handle_broadcast_cancel(event)
             return
 
         if event.data.startswith(CALLBACK_APPROVE_PREFIX):
@@ -432,6 +457,116 @@ class BotHandler:
             chat_id=event.chat_id,
             text=messages.ADMIN_REPLY_SENT,
             reply_to_message_id=event.message_id,
+        )
+
+    def _handle_broadcast_draft(self, event: PrivateMessage, user: UserRecord) -> None:
+        self._users.update_state(user.chat_id, "")
+        if user.chat_id != self._settings.admin_id:
+            self._ask_confirm_forward(event.chat_id, event.message_id)
+            return
+
+        user_count = len(self._users.get_all_chat_ids())
+        if user_count == 0:
+            self._api.send_message(
+                chat_id=user.chat_id,
+                text=messages.BROADCAST_NO_USERS_MSG,
+            )
+            return
+
+        markup = self._keyboards.build_review_inline(
+            approve_label=messages.BROADCAST_CONFIRM_BUTTON,
+            approve_data=CALLBACK_BROADCAST_SEND,
+            reject_label=messages.BROADCAST_CANCEL_BUTTON,
+            reject_data=CALLBACK_BROADCAST_CANCEL,
+        )
+        self._api.send_message(
+            chat_id=user.chat_id,
+            text=messages.BROADCAST_CONFIRM_PROMPT.format(count=user_count),
+            reply_markup=markup,
+            reply_to_message_id=event.message_id,
+            html=True,
+        )
+
+    def _handle_broadcast_cancel(self, event: CallbackEvent) -> None:
+        if event.chat_id != self._settings.admin_id:
+            logger.warning(
+                "Rejected unauthorized broadcast cancel from chat_id=%s", event.chat_id
+            )
+            self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        self._api.edit_message_reply_markup(
+            chat_id=event.chat_id,
+            message_id=event.message_id,
+            reply_markup=None,
+        )
+        self._api.send_message(
+            chat_id=event.chat_id,
+            text=messages.BROADCAST_CANCELLED_MSG,
+        )
+        self._api.answer_callback_query(event.callback_query_id)
+
+    def _handle_broadcast_send(self, event: CallbackEvent) -> None:
+        if event.chat_id != self._settings.admin_id:
+            logger.warning(
+                "Rejected unauthorized broadcast send from chat_id=%s", event.chat_id
+            )
+            self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        target_msg_id = event.reply_to_message_id
+        try:
+            self._api.edit_message_reply_markup(
+                chat_id=event.chat_id,
+                message_id=event.message_id,
+                reply_markup=None,
+            )
+        except TelegramAPIError as exc:
+            if "message is not modified" in str(exc).lower():
+                self._api.answer_callback_query(event.callback_query_id)
+                return
+            raise
+        self._api.answer_callback_query(event.callback_query_id)
+
+        if target_msg_id is None:
+            return
+
+        chat_ids = self._users.get_all_chat_ids()
+        if not chat_ids:
+            self._api.send_message(
+                chat_id=event.chat_id,
+                text=messages.BROADCAST_NO_USERS_MSG,
+            )
+            return
+
+        sent = 0
+        failed = 0
+        for idx, target_chat_id in enumerate(chat_ids):
+            if idx > 0 and BROADCAST_DELAY_SECONDS > 0:
+                time.sleep(BROADCAST_DELAY_SECONDS)
+            try:
+                self._api.copy_message(
+                    chat_id=target_chat_id,
+                    from_chat_id=event.chat_id,
+                    message_id=target_msg_id,
+                )
+                sent += 1
+            except TelegramAPIError as exc:
+                failed += 1
+                logger.warning(
+                    "Broadcast delivery failed for chat_id=%s: %s",
+                    target_chat_id,
+                    exc,
+                )
+
+        self._api.send_message(
+            chat_id=event.chat_id,
+            text=messages.BROADCAST_DONE_MSG.format(
+                total=len(chat_ids),
+                sent=sent,
+                failed=failed,
+            ),
+            reply_to_message_id=target_msg_id,
         )
 
     def _is_authorized_review_callback(self, event: CallbackEvent) -> bool:

@@ -78,3 +78,14 @@ def test_forwarded_message_store_roundtrip(tmp_path: Path) -> None:
     assert store.get(999) is None
     store.save(999, "100", 12)
     assert store.get(999) == ("100", 12)
+
+
+def test_user_store_get_all_chat_ids(tmp_path: Path) -> None:
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+    store = UserStore(db_path)
+
+    assert store.get_all_chat_ids() == ()
+    store.upsert_user("200", full_name="Bob", username="bob")
+    store.upsert_user("100", full_name="Ali", username="ali")
+    assert store.get_all_chat_ids() == ("100", "200")
