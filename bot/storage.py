@@ -55,6 +55,13 @@ def init_db(db_path: Path) -> None:
                     status TEXT NOT NULL DEFAULT 'pending'
                 )
                 """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS raw_updates (
+                    update_id INTEGER PRIMARY KEY,
+                    raw_payload TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """)
 
 
 class UserStore:
@@ -235,6 +242,13 @@ class CurriculumStore:
         walk(root)
         return frozenset(buttons)
 
+    def remove_course_message(self, course_code: str, message_id: int) -> None:
+        with self._transaction() as conn:
+            conn.execute(
+                "DELETE FROM course_materials WHERE course_code = ? AND message_id = ?",
+                (course_code, message_id),
+            )
+
     def get_node(self, path: tuple[str, ...]) -> MapNode | None:
         pointer: MapNode = self._map
         for step in path:
@@ -331,3 +345,13 @@ class SubmissionStore:
                 "UPDATE submissions SET status = ? WHERE id = ?",
                 (status, submission_id),
             )
+
+
+def save_raw_update(
+    db_path: Path, update_id: int, raw_payload: dict[str, object]
+) -> None:
+    with closing(sqlite3.connect(db_path, timeout=5.0)) as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO raw_updates (update_id, raw_payload) VALUES (?, ?)",
+            (update_id, json.dumps(raw_payload, ensure_ascii=False)),
+        )

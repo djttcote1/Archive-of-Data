@@ -1,6 +1,8 @@
 import hmac
 import logging
 import traceback
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import cast
 
 from flask import Flask, request
@@ -9,7 +11,13 @@ import messages
 from bot.api import TelegramAPI
 from bot.handlers import BotHandler
 from bot.keyboards import KeyboardBuilder
-from bot.storage import CurriculumStore, SubmissionStore, UserStore, init_db
+from bot.storage import (
+    CurriculumStore,
+    SubmissionStore,
+    UserStore,
+    init_db,
+    save_raw_update,
+)
 from bot.update import parse_update
 from transcript.workflow import process_transcript
 from settings import Settings, load_settings
@@ -17,9 +25,19 @@ from settings import Settings, load_settings
 TELEGRAM_MAX_MESSAGE_LENGTH = 4000
 MAX_WEBHOOK_PAYLOAD_BYTES = 1 * 1024 * 1024
 
+LOGS_DIR = Path(__file__).resolve().parent / "logs"
+LOGS_DIR.mkdir(exist_ok=True)
+LOG_FILE = LOGS_DIR / "bot.log"
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[
+        RotatingFileHandler(
+            LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        ),
+        logging.StreamHandler(),
+    ],
 )
 logger = logging.getLogger(__name__)
 
@@ -103,6 +121,7 @@ def create_app(settings: Settings | None = None) -> Flask:
             return "bad request", 400
 
         update_id, raw_update = extracted
+        save_raw_update(cfg.db_file, update_id, raw_update)
         try:
             _process_update(raw_update)
         except Exception as exc:

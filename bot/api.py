@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from typing import cast
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util import Retry
 
 from bot.models import ReplyMarkup, InlineKeyboardMarkup
 
@@ -25,6 +27,16 @@ class TelegramAPI:
         self._timeout = timeout
         self._session = requests.Session()
 
+        retry_strategy = Retry(
+            total=3,
+            backoff_factor=0.5,
+            status_forcelist=[500, 502, 503, 504],
+            raise_on_status=False,
+        )
+        adapter = HTTPAdapter(max_retries=retry_strategy)
+        self._session.mount("https://", adapter)
+        self._session.mount("http://", adapter)
+
     def _post(self, method: str, payload: Mapping[str, JsonValue]) -> dict[str, object]:
         url = f"{self._base_url}/{method}"
         try:
@@ -33,8 +45,9 @@ class TelegramAPI:
             raw_body: object = response.json()
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else "unknown"
+            content = exc.response.content if exc.response is not None else "unknown"
             raise TelegramAPIError(
-                f"Telegram HTTP error in '{method}' (status={status})"
+                f"Telegram HTTP error in '{method}' (status={status}) desc: {content}"
             ) from None
         except (requests.RequestException, ValueError) as exc:
             raise TelegramAPIError(
@@ -97,7 +110,6 @@ class TelegramAPI:
         from_chat_id: str,
         message_id: int,
     ) -> int:
-        """Copy a single message and return the newly created message_id."""
         payload: dict[str, JsonValue] = {
             "chat_id": chat_id,
             "from_chat_id": from_chat_id,
