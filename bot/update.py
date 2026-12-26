@@ -16,7 +16,6 @@ def _as_str_dict(value: object) -> dict[str, object] | None:
 
 
 def _as_int(value: object) -> int | None:
-    # bool is a subclass of int in Python, so exclude it explicitly.
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
@@ -97,19 +96,22 @@ def _parse_callback(callback: dict[str, object]) -> CallbackEvent | None:
         return None
 
     chat = _as_str_dict(message.get("chat"))
-    replied_message = _as_str_dict(message.get("reply_to_message"))
-    if chat is None or replied_message is None:
+    if chat is None:
         return None
 
     chat_id = _as_int(chat.get("id"))
-    replied_message_id = _as_int(replied_message.get("message_id"))
-    if chat_id is None or replied_message_id is None:
+    message_id = _as_int(message.get("message_id"))
+    if chat_id is None or message_id is None:
         return None
+
+    reply_to = _as_str_dict(message.get("reply_to_message"))
+    reply_to_message_id = _as_int(reply_to.get("message_id")) if reply_to else None
 
     return CallbackEvent(
         callback_query_id=callback_query_id,
         chat_id=str(chat_id),
-        message_id=replied_message_id,
+        message_id=message_id,
+        reply_to_message_id=reply_to_message_id,
         data=_as_str(callback.get("data")),
     )
 

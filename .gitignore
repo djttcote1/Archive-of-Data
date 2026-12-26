@@ -1,18 +1,11 @@
-# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
-
-# Virtual environments & secrets
 .venv/
 .env
-
-# Local, IDE & OS files
 local/
 .vscode/
 .DS_Store
-
-# Private user data & runtime databases
 Data/*.txt
 Data/*.db
 Data/*.db-wal

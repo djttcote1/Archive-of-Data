@@ -4,7 +4,6 @@ _EASTERN_DIGITS = "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫"
 _WESTERN_DIGITS = "01234567890123456789."
 _DIGIT_TABLE = str.maketrans(_EASTERN_DIGITS, _WESTERN_DIGITS)
 
-# Column order in the reversed Arabic PDF table header
 _SELECTED_COLUMN_INDICES = [8, 4, 7, 3]
 _COLUMN_NAMES = ["Subject", "Degree", "Hours", "Points"]
 

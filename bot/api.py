@@ -5,7 +5,7 @@ from typing import cast
 
 import requests
 
-from bot.models import ReplyMarkup
+from bot.models import ReplyMarkup, InlineKeyboardMarkup
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +49,13 @@ class TelegramAPI:
             raise TelegramAPIError(f"Unexpected response format in '{method}'")
 
         body = cast(dict[str, object], raw_dict)
-        if body.get("ok") is not True:
+        if body.get("ok") is not True or not response.ok:
             description = body.get("description")
-            detail = description if isinstance(description, str) else "Unknown error"
+            detail = (
+                description
+                if isinstance(description, str)
+                else f"HTTP {response.status_code}"
+            )
             raise TelegramAPIError(f"Telegram API error in '{method}': {detail}")
 
         return body
@@ -87,6 +91,32 @@ class TelegramAPI:
             payload["parse_mode"] = "HTML"
         self._post("sendMessage", payload)
 
+    def copy_message(
+        self,
+        chat_id: str,
+        from_chat_id: str,
+        message_id: int,
+    ) -> int:
+        """Copy a single message and return the newly created message_id."""
+        payload: dict[str, JsonValue] = {
+            "chat_id": chat_id,
+            "from_chat_id": from_chat_id,
+            "message_id": message_id,
+        }
+        body = self._post("copyMessage", payload)
+        result = body.get("result")
+        if not isinstance(result, dict):
+            raise TelegramAPIError("Invalid 'copyMessage' response: missing 'result'")
+
+        result_dict = cast(dict[object, object], result)
+        new_id = result_dict.get("message_id")
+        if isinstance(new_id, bool) or not isinstance(new_id, int):
+            raise TelegramAPIError(
+                "Invalid 'copyMessage' response: missing 'message_id'"
+            )
+
+        return new_id
+
     def copy_messages(
         self,
         chat_id: str,
@@ -116,6 +146,21 @@ class TelegramAPI:
     def answer_callback_query(self, callback_query_id: str) -> None:
         payload: dict[str, JsonValue] = {"callback_query_id": callback_query_id}
         self._post("answerCallbackQuery", payload)
+
+    def edit_message_reply_markup(
+        self,
+        chat_id: str,
+        message_id: int,
+        reply_markup: InlineKeyboardMarkup | None = None,
+    ) -> None:
+        """Edit or remove (if reply_markup is None) an inline keyboard from a message."""
+        payload: dict[str, JsonValue] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = cast(JsonValue, reply_markup)
+        self._post("editMessageReplyMarkup", payload)
 
     def download_file(self, file_id: str) -> io.BytesIO | None:
         try:

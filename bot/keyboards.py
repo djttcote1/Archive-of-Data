@@ -54,3 +54,28 @@ class KeyboardBuilder:
         callback_data: str,
     ) -> InlineKeyboardMarkup:
         return {"inline_keyboard": [[{"text": label, "callback_data": callback_data}]]}
+
+    def build_stop_keyboard(self) -> ReplyKeyboardMarkup:
+        """Build a single-button reply keyboard to finish uploading (e.g. /stop)."""
+        return {
+            "keyboard": [[{"text": "/stop"}]],
+            "resize_keyboard": True,
+            "is_persistent": True,
+        }
+
+    def build_review_inline(
+        self,
+        approve_label: str,
+        approve_data: str,
+        reject_label: str,
+        reject_data: str,
+    ) -> InlineKeyboardMarkup:
+        """Build inline review buttons for admin: [Approve] and [Reject]."""
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": approve_label, "callback_data": approve_data},
+                    {"text": reject_label, "callback_data": reject_data},
+                ]
+            ]
+        }

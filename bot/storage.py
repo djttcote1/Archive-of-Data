@@ -5,7 +5,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import cast
 
-from bot.models import MapNode, UserRecord
+from bot.models import MapNode, UserRecord, SubmissionRecord
 
 
 def _decode_str_tuple(raw: str) -> tuple[str, ...]:
@@ -22,10 +22,44 @@ def _encode_str_tuple(values: tuple[str, ...]) -> str:
     return json.dumps(list(values), ensure_ascii=False)
 
 
+def init_db(db_path: Path) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(db_path, timeout=10.0)) as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        with conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS users (
+                    chat_id TEXT PRIMARY KEY, 
+                    names TEXT NOT NULL DEFAULT '[]', 
+                    usernames TEXT NOT NULL DEFAULT '[]', 
+                    path TEXT NOT NULL DEFAULT '[]',
+                    state TEXT NOT NULL DEFAULT ''
+                )
+                """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS course_materials (
+                    course_code TEXT NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    PRIMARY KEY (course_code, message_id)
+                )
+                """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS submissions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contributor_id TEXT NOT NULL,
+                    course_code TEXT NOT NULL,
+                    subject_name TEXT NOT NULL DEFAULT '',
+                    user_message_id INTEGER NOT NULL DEFAULT 0,
+                    admin_message_id INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                )
+                """)
+
+
 class UserStore:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
-        self._init_db()
 
     @contextmanager
     def _transaction(self) -> Generator[sqlite3.Connection]:
@@ -33,20 +67,6 @@ class UserStore:
             conn.execute("PRAGMA busy_timeout = 5000")
             with conn:
                 yield conn
-
-    def _init_db(self) -> None:
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._transaction() as conn:
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS users (
-                    chat_id TEXT PRIMARY KEY,
-                    names TEXT NOT NULL DEFAULT '[]',
-                    usernames TEXT NOT NULL DEFAULT '[]',
-                    path TEXT NOT NULL DEFAULT '[]',
-                    state TEXT NOT NULL DEFAULT ''
-                )
-                """)
 
     @staticmethod
     def _row_to_user(row: tuple[object, ...]) -> UserRecord:
@@ -189,30 +209,18 @@ def _load_map(map_path: Path) -> dict[str, MapNode]:
     return validated
 
 
-def _load_data(data_path: Path) -> dict[str, tuple[int, ...]]:
-    raw: object = json.loads(data_path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError("Data.json root must be a JSON object")
-
-    raw = cast(dict[object, object], raw)
-
-    result: dict[str, tuple[int, ...]] = {}
-    for code, raw_ids in raw.items():
-        if not isinstance(code, str) or not isinstance(raw_ids, list):
-            raise ValueError(f"Invalid entry in Data.json for key: {code!r}")
-        raw_ids = cast(list[object], raw_ids)
-        if not all(isinstance(i, int) and not isinstance(i, bool) for i in raw_ids):
-            raise ValueError(f"Message IDs must be integers for course: {code}")
-        result[code] = tuple(cast(list[int], raw_ids))
-
-    return result
-
-
 class CurriculumStore:
-    def __init__(self, map_path: Path, data_path: Path) -> None:
+    def __init__(self, map_path: Path, db_path: Path) -> None:
         self._map = _load_map(map_path)
-        self._data = _load_data(data_path)
+        self._db_path = db_path
         self._all_buttons = self._collect_all_buttons(self._map)
+
+    @contextmanager
+    def _transaction(self) -> Generator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self._db_path, timeout=10.0)) as conn:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            with conn:
+                yield conn
 
     @staticmethod
     def _collect_all_buttons(root: dict[str, MapNode]) -> frozenset[str]:
@@ -237,8 +245,89 @@ class CurriculumStore:
         return pointer
 
     def get_message_ids(self, course_code: str) -> tuple[int, ...]:
-        return self._data.get(course_code, ())
+        """Fetch all message IDs for a course strictly sorted ascending."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT message_id FROM course_materials WHERE course_code = ? ORDER BY message_id ASC",
+                (course_code,),
+            ).fetchall()
+        return tuple(row[0] for row in rows)
+
+    def add_course_message(self, course_code: str, message_id: int) -> None:
+        """Add a newly approved message_id to a course."""
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO course_materials (course_code, message_id) VALUES (?, ?)",
+                (course_code, message_id),
+            )
 
     @property
     def all_buttons(self) -> frozenset[str]:
         return self._all_buttons
+
+
+class SubmissionStore:
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    @contextmanager
+    def _transaction(self) -> Generator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self._db_path, timeout=10.0)) as conn:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            with conn:
+                yield conn
+
+    def create_submission(
+        self,
+        contributor_id: str,
+        course_code: str,
+        subject_name: str,
+        user_message_id: int,
+        admin_message_id: int,
+    ) -> int:
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO submissions (
+                    contributor_id, course_code, subject_name,
+                    user_message_id, admin_message_id, status
+                )
+                VALUES (?, ?, ?, ?, ?, 'pending')
+                """,
+                (
+                    contributor_id,
+                    course_code,
+                    subject_name,
+                    user_message_id,
+                    admin_message_id,
+                ),
+            )
+            return cursor.lastrowid or 0
+
+    def get_submission(self, submission_id: int) -> SubmissionRecord | None:
+        with self._transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT id, contributor_id, course_code, subject_name, user_message_id, admin_message_id, status
+                FROM submissions WHERE id = ?
+                """,
+                (submission_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return SubmissionRecord(
+            id=row[0],
+            contributor_id=row[1],
+            course_code=row[2],
+            subject_name=row[3],
+            user_message_id=row[4],
+            admin_message_id=row[5],
+            status=row[6],
+        )
+
+    def update_status(self, submission_id: int, status: str) -> None:
+        with self._transaction() as conn:
+            conn.execute(
+                "UPDATE submissions SET status = ? WHERE id = ?",
+                (status, submission_id),
+            )

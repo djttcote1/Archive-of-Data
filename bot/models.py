@@ -43,6 +43,7 @@ class CallbackEvent:
     callback_query_id: str
     chat_id: str
     message_id: int
+    reply_to_message_id: int | None
     data: str
 
 
@@ -53,6 +54,17 @@ class UserRecord:
     usernames: tuple[str, ...]
     path: tuple[str, ...]
     state: str
+
+
+@dataclass(frozen=True)
+class SubmissionRecord:
+    id: int
+    contributor_id: str
+    course_code: str
+    subject_name: str
+    user_message_id: int
+    admin_message_id: int
+    status: str
 
 
 type MapNode = str | dict[str, MapNode]

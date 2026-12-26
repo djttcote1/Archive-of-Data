@@ -6,7 +6,7 @@ import messages
 from bot.api import TelegramAPI
 from bot.keyboards import KeyboardBuilder
 from bot.models import CallbackEvent, ParsedUpdate, PrivateMessage, UserRecord
-from bot.storage import CurriculumStore, UserStore
+from bot.storage import CurriculumStore, UserStore, SubmissionStore
 from settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -17,6 +17,10 @@ COPY_MESSAGES_BATCH_SIZE = 100
 CONFIRM_CALLBACK_DATA = "confirm_send"
 STATE_SEND_HISTORY = "send_history"
 PDF_MIME_TYPE = "application/pdf"
+STATE_CHOOSE_SUBJECT = "choose_subject"
+STATE_UPLOAD_PREFIX = "upload:"
+CALLBACK_APPROVE_PREFIX = "sub_ok:"
+CALLBACK_REJECT_PREFIX = "sub_no:"
 
 
 def _is_pdf(file_name: str, mime_type: str) -> bool:
@@ -30,6 +34,7 @@ class BotHandler:
         api: TelegramAPI,
         users: UserStore,
         curriculum: CurriculumStore,
+        submissions: SubmissionStore,
         keyboards: KeyboardBuilder,
         process_transcript: TranscriptProcessor,
     ) -> None:
@@ -37,6 +42,7 @@ class BotHandler:
         self._api = api
         self._users = users
         self._curriculum = curriculum
+        self._submissions = submissions
         self._keyboards = keyboards
         self._process_transcript = process_transcript
 
@@ -63,6 +69,25 @@ class BotHandler:
             self._open_menu(user.chat_id, ())
             return
 
+        if event.text == messages.STOP_COMMAND and user.state.startswith(
+            STATE_UPLOAD_PREFIX
+        ):
+            self._users.update_state(user.chat_id, "")
+            self._api.send_message(
+                chat_id=user.chat_id,
+                text=messages.SUBMISSION_COMPLETE_MSG,
+            )
+            self._open_menu(user.chat_id, user.path)
+            return
+
+        if user.state.startswith(STATE_UPLOAD_PREFIX):
+            self._handle_volunteer_upload(event, user)
+            return
+
+        if user.state == STATE_CHOOSE_SUBJECT:
+            if self._handle_subject_selection(user, event.text):
+                return
+
         if user.state == STATE_SEND_HISTORY:
             self._handle_transcript_submission(event, user.path)
             return
@@ -77,6 +102,10 @@ class BotHandler:
                 chat_id=user.chat_id,
                 text=messages.SEND_TRANSCRIPT_PROMPT,
             )
+            return
+
+        if event.text == "/add_subject":
+            self._start_add_subject_flow(user)
             return
 
         if self._handle_navigation(user, event.text):
@@ -168,16 +197,32 @@ class BotHandler:
 
     def _handle_callback(self, event: CallbackEvent) -> None:
         if event.data == CONFIRM_CALLBACK_DATA:
+            target_msg_id = event.reply_to_message_id or event.message_id
             self._api.forward_message(
                 chat_id=self._settings.msgs_group_id,
                 from_chat_id=event.chat_id,
+                message_id=target_msg_id,
+            )
+            self._api.edit_message_reply_markup(
+                chat_id=event.chat_id,
                 message_id=event.message_id,
+                reply_markup=None,
             )
             self._api.send_message(
                 chat_id=event.chat_id,
                 text=messages.MSG_SENT,
-                reply_to_message_id=event.message_id,
+                reply_to_message_id=target_msg_id,
             )
+            self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        if event.data.startswith(CALLBACK_APPROVE_PREFIX):
+            self._handle_submission_approval(event)
+            return
+
+        if event.data.startswith(CALLBACK_REJECT_PREFIX):
+            self._handle_submission_rejection(event)
+            return
 
         self._api.answer_callback_query(event.callback_query_id)
 
@@ -213,3 +258,145 @@ class BotHandler:
             reply_markup=inline_markup,
             reply_to_message_id=message_id,
         )
+
+    def _start_add_subject_flow(self, user: UserRecord) -> None:
+        options = self._keyboards.get_menu_options(user.path)
+        has_subjects = any(
+            isinstance(self._curriculum.get_node((*user.path, opt)), str)
+            for opt in options
+        )
+
+        if not has_subjects:
+            self._api.send_message(
+                chat_id=user.chat_id,
+                text=messages.ADD_SUBJECT_INVALID_MENU,
+            )
+            return
+
+        self._users.update_state(user.chat_id, STATE_CHOOSE_SUBJECT)
+        self._api.send_message(
+            chat_id=user.chat_id,
+            text=messages.ADD_SUBJECT_CHOOSE_PROMPT,
+            html=True,
+        )
+
+    def _handle_subject_selection(self, user: UserRecord, subject_name: str) -> bool:
+        next_path = (*user.path, subject_name)
+        node = self._curriculum.get_node(next_path)
+
+        if not isinstance(node, str):
+            return False
+
+        course_code = node
+        # حفظ كود المادة واسمها العربي معاً في حالة المستخدم
+        self._users.update_state(
+            user.chat_id, f"{STATE_UPLOAD_PREFIX}{course_code}:{subject_name}"
+        )
+
+        stop_keyboard = self._keyboards.build_stop_keyboard()
+        self._api.send_message(
+            chat_id=user.chat_id,
+            text=messages.UPLOADING_FILES_INSTRUCTIONS.format(
+                subject_name=subject_name,
+                course_code=course_code,
+                stop_command=messages.STOP_COMMAND,
+            ),
+            reply_markup=stop_keyboard,
+            html=True,
+        )
+        return True
+
+    def _handle_volunteer_upload(self, event: PrivateMessage, user: UserRecord) -> None:
+        state_payload = user.state.removeprefix(STATE_UPLOAD_PREFIX)
+        if ":" in state_payload:
+            course_code, subject_name = state_payload.split(":", 1)
+        else:
+            course_code, subject_name = state_payload, state_payload
+
+        copied_msg_id = self._api.copy_message(
+            chat_id=self._settings.msgs_group_id,
+            from_chat_id=event.chat_id,
+            message_id=event.message_id,
+        )
+
+        sub_id = self._submissions.create_submission(
+            contributor_id=event.chat_id,
+            course_code=course_code,
+            subject_name=subject_name,
+            user_message_id=event.message_id,
+            admin_message_id=copied_msg_id,
+        )
+
+        review_markup = self._keyboards.build_review_inline(
+            approve_label=messages.APPROVE_SUBMISSION_BUTTON,
+            approve_data=f"{CALLBACK_APPROVE_PREFIX}{sub_id}",
+            reject_label=messages.REJECT_SUBMISSION_BUTTON,
+            reject_data=f"{CALLBACK_REJECT_PREFIX}{sub_id}",
+        )
+        self._api.send_message(
+            chat_id=self._settings.msgs_group_id,
+            text=messages.ADMIN_SUBMISSION_CAPTION.format(
+                subject_name=subject_name,
+                course_code=course_code,
+                sender_name=event.full_name or "بدون اسم",
+                username=event.username or "لا يوجد",
+                chat_id=event.chat_id,
+                submission_id=sub_id,
+            ),
+            reply_markup=review_markup,
+            reply_to_message_id=copied_msg_id,
+            html=True,
+        )
+
+    def _handle_submission_approval(self, event: CallbackEvent) -> None:
+        sub_id = int(event.data.removeprefix(CALLBACK_APPROVE_PREFIX))
+        sub = self._submissions.get_submission(sub_id)
+
+        if sub is None or sub.status != "pending":
+            self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        new_channel_msg_id = self._api.copy_message(
+            chat_id=self._settings.source_channel_id,
+            from_chat_id=self._settings.msgs_group_id,
+            message_id=sub.admin_message_id,
+        )
+
+        self._curriculum.add_course_message(sub.course_code, new_channel_msg_id)
+        self._submissions.update_status(sub_id, "approved")
+
+        self._api.edit_message_reply_markup(
+            chat_id=event.chat_id,
+            message_id=event.message_id,
+            reply_markup=None,
+        )
+
+        self._api.send_message(
+            chat_id=sub.contributor_id,
+            text=f"تم قبول الملف ده لمادة {sub.subject_name} ✅",
+            reply_to_message_id=sub.user_message_id,
+        )
+        self._api.answer_callback_query(event.callback_query_id)
+
+    def _handle_submission_rejection(self, event: CallbackEvent) -> None:
+        sub_id = int(event.data.removeprefix(CALLBACK_REJECT_PREFIX))
+        sub = self._submissions.get_submission(sub_id)
+
+        if sub is None or sub.status != "pending":
+            self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        self._submissions.update_status(sub_id, "rejected")
+
+        self._api.edit_message_reply_markup(
+            chat_id=event.chat_id,
+            message_id=event.message_id,
+            reply_markup=None,
+        )
+
+        self._api.send_message(
+            chat_id=sub.contributor_id,
+            text=f"تم رفض الملف ده لمادة {sub.subject_name} ❌",
+            reply_to_message_id=sub.user_message_id,
+        )
+        self._api.answer_callback_query(event.callback_query_id)

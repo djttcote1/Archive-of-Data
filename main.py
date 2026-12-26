@@ -9,13 +9,13 @@ import messages
 from bot.api import TelegramAPI
 from bot.handlers import BotHandler
 from bot.keyboards import KeyboardBuilder
-from bot.storage import CurriculumStore, UserStore
+from bot.storage import CurriculumStore, SubmissionStore, UserStore, init_db
 from bot.update import parse_update
 from transcript.workflow import process_transcript
 from settings import Settings, load_settings
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4000
-MAX_WEBHOOK_PAYLOAD_BYTES = 1 * 1024 * 1024  # 1 MB
+MAX_WEBHOOK_PAYLOAD_BYTES = 1 * 1024 * 1024
 
 logging.basicConfig(
     level=logging.INFO,
@@ -60,9 +60,11 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_WEBHOOK_PAYLOAD_BYTES
+    init_db(cfg.db_file)
 
     users = UserStore(cfg.db_file)
-    curriculum = CurriculumStore(cfg.map_file, cfg.data_file)
+    curriculum = CurriculumStore(cfg.map_file, cfg.db_file)
+    submissions = SubmissionStore(cfg.db_file)
     keyboards = KeyboardBuilder(
         curriculum=curriculum,
         nav_buttons=(messages.MAIN_MENU_BUTTON,),
@@ -74,6 +76,7 @@ def create_app(settings: Settings | None = None) -> Flask:
         api=api,
         users=users,
         curriculum=curriculum,
+        submissions=submissions,
         keyboards=keyboards,
         process_transcript=process_transcript,
     )
