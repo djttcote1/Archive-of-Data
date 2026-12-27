@@ -90,3 +90,17 @@ BROADCAST_DONE_MSG = (
     "• تم الإرسال: {sent}\n"
     "• فشل الإرسال: {failed}"
 )
+
+RESET_ALL_CONFIRM_PROMPT = (
+    "هل تريد إعادة ضبط جميع المستخدمين (<b>{count}</b> مستخدم) "
+    "وإرسال القائمة الرئيسية لهم؟"
+)
+RESET_ALL_CONFIRM_BUTTON = "✅ إعادة ضبط الجميع"
+RESET_ALL_CANCEL_BUTTON = "❌ إلغاء"
+RESET_ALL_CANCELLED_MSG = "تم إلغاء إعادة الضبط الجماعي."
+RESET_ALL_DONE_MSG = (
+    "🔄 تم إعادة ضبط جميع المستخدمين وإرسال القائمة الرئيسية:\n"
+    "• الإجمالي: {total}\n"
+    "• تم الإرسال: {sent}\n"
+    "• فشل الإرسال: {failed}"
+)

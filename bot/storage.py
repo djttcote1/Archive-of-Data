@@ -211,6 +211,12 @@ class UserStore:
             rows = conn.execute("SELECT chat_id FROM users ORDER BY chat_id").fetchall()
         return tuple(str(row[0]) for row in rows)
 
+    def reset_all_users(self) -> int:
+        """Reset navigation path and state for all users. Returns affected row count."""
+        with self._transaction() as conn:
+            cursor = conn.execute("UPDATE users SET path = '[]', state = ''")
+            return cursor.rowcount
+
 
 def _validate_map_node(node: object) -> MapNode:
     if isinstance(node, str):

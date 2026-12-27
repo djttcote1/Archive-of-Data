@@ -37,6 +37,8 @@ CALLBACK_APPROVE_PREFIX = "sub_ok:"
 CALLBACK_REJECT_PREFIX = "sub_no:"
 CALLBACK_BROADCAST_SEND = "broadcast_send"
 CALLBACK_BROADCAST_CANCEL = "broadcast_cancel"
+CALLBACK_RESET_ALL_SEND = "reset_all_send"
+CALLBACK_RESET_ALL_CANCEL = "reset_all_cancel"
 BROADCAST_DELAY_SECONDS = 0.04
 
 
@@ -151,6 +153,12 @@ class BotHandler:
                 chat_id=user.chat_id,
                 text=messages.BROADCAST_PROMPT,
             )
+            return
+
+        if event.text == "/reset_all" and user.chat_id == self._settings.admin_id:
+            if user.state == STATE_CHOOSE_SUBJECT:
+                self._users.update_state(user.chat_id, "")
+            self._ask_confirm_reset_all(user.chat_id, event.message_id)
             return
 
         if self._handle_navigation(user, event.text):
@@ -277,6 +285,14 @@ class BotHandler:
 
         if event.data == CALLBACK_BROADCAST_CANCEL:
             self._handle_broadcast_cancel(event)
+            return
+
+        if event.data == CALLBACK_RESET_ALL_SEND:
+            self._handle_reset_all_send(event)
+            return
+
+        if event.data == CALLBACK_RESET_ALL_CANCEL:
+            self._handle_reset_all_cancel(event)
             return
 
         if event.data.startswith(CALLBACK_APPROVE_PREFIX):
@@ -567,6 +583,105 @@ class BotHandler:
                 failed=failed,
             ),
             reply_to_message_id=target_msg_id,
+        )
+
+    def _ask_confirm_reset_all(self, chat_id: str, message_id: int) -> None:
+        user_count = len(self._users.get_all_chat_ids())
+        if user_count == 0:
+            self._api.send_message(
+                chat_id=chat_id,
+                text=messages.BROADCAST_NO_USERS_MSG,
+            )
+            return
+
+        markup = self._keyboards.build_review_inline(
+            approve_label=messages.RESET_ALL_CONFIRM_BUTTON,
+            approve_data=CALLBACK_RESET_ALL_SEND,
+            reject_label=messages.RESET_ALL_CANCEL_BUTTON,
+            reject_data=CALLBACK_RESET_ALL_CANCEL,
+        )
+        self._api.send_message(
+            chat_id=chat_id,
+            text=messages.RESET_ALL_CONFIRM_PROMPT.format(count=user_count),
+            reply_markup=markup,
+            reply_to_message_id=message_id,
+            html=True,
+        )
+
+    def _handle_reset_all_cancel(self, event: CallbackEvent) -> None:
+        if event.chat_id != self._settings.admin_id:
+            logger.warning(
+                "Rejected unauthorized reset_all cancel from chat_id=%s", event.chat_id
+            )
+            self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        self._api.edit_message_reply_markup(
+            chat_id=event.chat_id,
+            message_id=event.message_id,
+            reply_markup=None,
+        )
+        self._api.send_message(
+            chat_id=event.chat_id,
+            text=messages.RESET_ALL_CANCELLED_MSG,
+        )
+        self._api.answer_callback_query(event.callback_query_id)
+
+    def _handle_reset_all_send(self, event: CallbackEvent) -> None:
+        if event.chat_id != self._settings.admin_id:
+            logger.warning(
+                "Rejected unauthorized reset_all send from chat_id=%s", event.chat_id
+            )
+            self._api.answer_callback_query(event.callback_query_id)
+            return
+
+        try:
+            self._api.edit_message_reply_markup(
+                chat_id=event.chat_id,
+                message_id=event.message_id,
+                reply_markup=None,
+            )
+        except TelegramAPIError as exc:
+            if "message is not modified" in str(exc).lower():
+                self._api.answer_callback_query(event.callback_query_id)
+                return
+            raise
+        self._api.answer_callback_query(event.callback_query_id)
+
+        chat_ids = self._users.get_all_chat_ids()
+        if not chat_ids:
+            self._api.send_message(
+                chat_id=event.chat_id,
+                text=messages.BROADCAST_NO_USERS_MSG,
+            )
+            return
+
+        self._users.reset_all_users()
+
+        sent = 0
+        failed = 0
+        for idx, target_chat_id in enumerate(chat_ids):
+            if idx > 0 and BROADCAST_DELAY_SECONDS > 0:
+                time.sleep(BROADCAST_DELAY_SECONDS)
+            try:
+                self._open_menu(target_chat_id, ())
+                sent += 1
+            except TelegramAPIError as exc:
+                failed += 1
+                logger.warning(
+                    "Reset-all menu delivery failed for chat_id=%s: %s",
+                    target_chat_id,
+                    exc,
+                )
+
+        self._api.send_message(
+            chat_id=event.chat_id,
+            text=messages.RESET_ALL_DONE_MSG.format(
+                total=len(chat_ids),
+                sent=sent,
+                failed=failed,
+            ),
+            reply_to_message_id=event.reply_to_message_id,
         )
 
     def _is_authorized_review_callback(self, event: CallbackEvent) -> bool:

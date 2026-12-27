@@ -395,3 +395,90 @@ def test_broadcast_double_tap_skips_duplicate_send(tmp_path: Path) -> None:
     )
     api.copy_message.assert_not_called()
     api.answer_callback_query.assert_called_once_with("cb_dup")
+
+
+def test_reset_all_non_admin_is_ignored(tmp_path: Path) -> None:
+    handler, api, users, _ = _setup_handler(tmp_path)
+    handler.handle_update(PrivateMessage("100", 1, "/start", "Ali", "ali", None))
+    users.update_path("100", ("Level 1",))
+    api.reset_mock()
+
+    handler.handle_update(PrivateMessage("100", 2, "/reset_all", "Ali", "ali", None))
+    assert api.send_message.call_args.kwargs["text"] == messages.SEND_MSG_TO_ADMIN
+
+    handler.handle_update(
+        CallbackEvent("cb_unauth", "100", 3, reply_to_message_id=2, data="reset_all_send")
+    )
+    user = users.get_user("100")
+    assert user is not None and user.path == ("Level 1",)
+
+
+def test_reset_all_admin_confirm_resets_and_opens_menu_for_all(
+    tmp_path: Path,
+) -> None:
+    handler, api, users, _ = _setup_handler(tmp_path)
+    users.upsert_user("999", full_name="Admin", username="admin")
+    users.upsert_user("100", full_name="Ali", username="ali")
+    users.upsert_user("200", full_name="Sara", username="sara")
+    users.update_path("100", ("Level 1",))
+    users.update_state("100", "send_history")
+    users.update_path("200", ("Level 1",))
+
+    handler.handle_update(PrivateMessage("999", 1, "/reset_all", "Admin", "admin", None))
+    confirm_call = api.send_message.call_args
+    assert "<b>3</b>" in confirm_call.kwargs["text"]
+    assert confirm_call.kwargs["html"] is True
+
+    api.reset_mock()
+    # User 200 fails (e.g., blocked the bot); others succeed + admin receives summary
+    api.send_message.side_effect = [None, TelegramAPIError("blocked"), None, None]
+    with patch("bot.handlers.time.sleep"):
+        handler.handle_update(
+            CallbackEvent(
+                "cb_reset", "999", 2, reply_to_message_id=1, data="reset_all_send"
+            )
+        )
+
+    u1 = users.get_user("100")
+    u2 = users.get_user("200")
+    assert u1 is not None and u1.path == () and u1.state == ""
+    assert u2 is not None and u2.path == () and u2.state == ""
+
+    menu_targets = [
+        call.kwargs["chat_id"]
+        for call in api.send_message.call_args_list
+        if call.kwargs.get("text") == messages.OPEN_MENU_MSG
+    ]
+    assert menu_targets == ["100", "200", "999"]
+    summary_text = api.send_message.call_args_list[-1].kwargs["text"]
+    assert "الإجمالي: 3" in summary_text
+    assert "تم الإرسال: 2" in summary_text
+    assert "فشل الإرسال: 1" in summary_text
+
+
+def test_reset_all_admin_cancel_and_double_tap(tmp_path: Path) -> None:
+    handler, api, users, _ = _setup_handler(tmp_path)
+    users.upsert_user("999", full_name="Admin", username="admin")
+    users.upsert_user("100", full_name="Ali", username="ali")
+    users.update_path("100", ("Level 1",))
+
+    handler.handle_update(
+        CallbackEvent(
+            "cb_cancel", "999", 2, reply_to_message_id=1, data="reset_all_cancel"
+        )
+    )
+    user = users.get_user("100")
+    assert user is not None and user.path == ("Level 1",)
+    assert api.send_message.call_args.kwargs["text"] == messages.RESET_ALL_CANCELLED_MSG
+
+    api.reset_mock()
+    api.edit_message_reply_markup.side_effect = TelegramAPIError(
+        "Bad Request: message is not modified"
+    )
+    handler.handle_update(
+        CallbackEvent("cb_dup", "999", 2, reply_to_message_id=1, data="reset_all_send")
+    )
+    api.send_message.assert_not_called()
+    user = users.get_user("100")
+    assert user is not None and user.path == ("Level 1",)
+    api.answer_callback_query.assert_called_once_with("cb_dup")

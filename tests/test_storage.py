@@ -89,3 +89,23 @@ def test_user_store_get_all_chat_ids(tmp_path: Path) -> None:
     store.upsert_user("200", full_name="Bob", username="bob")
     store.upsert_user("100", full_name="Ali", username="ali")
     assert store.get_all_chat_ids() == ("100", "200")
+
+
+def test_user_store_reset_all_users(tmp_path: Path) -> None:
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+    store = UserStore(db_path)
+
+    store.upsert_user("100", full_name="Ali", username="ali")
+    store.upsert_user("200", full_name="Sara", username="sara")
+    store.update_path("100", ("Level 1",))
+    store.update_state("100", "send_history")
+    store.update_path("200", ("Level 2", "Math"))
+    store.update_state("200", "choose_subject")
+
+    assert store.reset_all_users() == 2
+
+    u1 = store.get_user("100")
+    u2 = store.get_user("200")
+    assert u1 is not None and u1.path == () and u1.state == ""
+    assert u2 is not None and u2.path == () and u2.state == ""
